@@ -27,6 +27,8 @@ All limits are enforced by the server. Field limits are enforced in Go and again
 | scope slug | 1–63 characters: lowercase letters, digits and hyphens, starting with a letter or digit |
 | scope level label | 1–40 characters, and one of the organization's allowed levels |
 | scope name | 1–200 characters |
+| scope reference (`scope`, `parent`) | a scope id, or a path of slugs separated by `/` of at most 1,023 characters, the longest possible path; anything else is `invalid_argument` |
+| audit event target | 1,023 bytes, truncated |
 | search query | 500 characters |
 | results per call | default 10, maximum 50 |
 

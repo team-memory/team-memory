@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/team-memory/team-memory/internal/memory"
+	"github.com/team-memory/team-memory/internal/postgres/db"
 )
 
 // TestAuditTrail: every sensitive action leaves an audit event with the
@@ -83,5 +84,67 @@ func TestAuditTrail(t *testing.T) {
 	}
 	if n := w.count(w.billingWriter, "SELECT count(*) FROM audit_events"); n != 0 {
 		t.Fatalf("billing writer sees %d audit rows through SQL", n)
+	}
+}
+
+// TestAuditTargetIsBounded: a caller cannot size an audit row or put
+// arbitrary text in one. A scope reference that is longer than any path, or
+// that is neither an id nor a path of slugs, is refused before it is looked
+// up, so the refusal leaves no row, and the audit writer caps the target it
+// stores.
+func TestAuditTargetIsBounded(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	cs := connect(t, w.serve(), w.token(w.nobody))
+	long := strings.Repeat("a", 200_000)
+	for tool, args := range map[string]map[string]any{
+		"memory_create":       {"scope": long, "kind": "fact", "title": "t", "content": "c"},
+		"memory_scope_create": {"parent": long, "level": "project", "slug": "x"},
+		"memory_search":       {"scope": long, "query": "q"},
+	} {
+		if out, isErr := call(t, cs, tool, args); !isErr || errCode(out) != "invalid_argument" {
+			t.Errorf("%s with an oversized scope: %v", tool, out)
+		}
+	}
+	for _, ref := range []string{"acme/\x00", "Acme/Platform", "acme//platform", "acme/platform payments", "acme/-x", "acme/é",
+		strings.Repeat("a", 64), "../acme", "acme/%2e%2e"} {
+		if out, isErr := call(t, cs, "memory_create", map[string]any{"scope": ref, "kind": "fact", "title": "t", "content": "c"}); !isErr || errCode(out) != "invalid_argument" {
+			t.Errorf("malformed scope %q: %v", ref, out)
+		}
+	}
+	// Padding is trimmed before the checks, and an id in any spelling
+	// uuid.Parse accepts is still an id.
+	for _, ref := range []string{" /acme/nope/ ", strings.Repeat(" ", 5000) + "nope", "\t\n\v\f\r\u0085\u2028nope\u00a0",
+		strings.Repeat("\u00a0", 400) + "nope", "00000000-0000-4000-8000-000000000000", "{00000000-0000-4000-8000-000000000000}"} {
+		for tool, args := range map[string]map[string]any{
+			"memory_create":       {"scope": ref, "kind": "fact", "title": "t", "content": "c"},
+			"memory_scope_create": {"parent": ref, "level": "project", "slug": "x"},
+		} {
+			if out, isErr := call(t, cs, tool, args); !isErr || errCode(out) != "not_found" {
+				t.Errorf("%s with the well-formed unknown scope %q: %v", tool, ref, out)
+			}
+		}
+	}
+	// A path of the greatest depth and slug length is still looked up.
+	deepest := strings.TrimSuffix(strings.Repeat(strings.Repeat("a", 63)+"/", 16), "/")
+	if out, isErr := call(t, cs, "memory_create", map[string]any{"scope": deepest, "kind": "fact", "title": "t", "content": "c"}); !isErr || errCode(out) != "not_found" {
+		t.Errorf("longest possible path: %v", out)
+	}
+	if err := memory.InsertAudit(ctx, db.New(w.db.Admin), memory.AuditEvent{Action: "test.bound", TargetType: "scope", TargetID: long + "é"}); err != nil {
+		t.Fatal(err)
+	}
+	var longest int
+	if err := w.db.Admin.QueryRow(ctx, "SELECT max(length(target_id)) FROM audit_events").Scan(&longest); err != nil {
+		t.Fatal(err)
+	}
+	if longest != len(deepest) {
+		t.Fatalf("longest audit target is %d characters, want %d", longest, len(deepest))
+	}
+	// What a denial row holds is the reference without its padding: an id
+	// or a path of slugs.
+	var denials, odd int
+	if err := w.db.Admin.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE target_id !~ '^[a-z0-9{}/-]+$')
+		FROM audit_events WHERE outcome = 'denied' AND target_type = 'scope'`).Scan(&denials, &odd); err != nil || denials == 0 || odd != 0 {
+		t.Fatalf("%d of %d denial rows hold something other than an id or a path (%v)", odd, denials, err)
 	}
 }

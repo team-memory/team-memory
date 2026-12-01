@@ -18,6 +18,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Refreshed portal and OAuth consent styling with responsive layouts and shared branding.
 
 ### Fixed
+- A refused call can no longer write an audit row of the caller's choosing in size. A scope reference that is longer than the longest possible path (1,023 characters), or that is neither a scope id nor a path of slugs separated by `/`, is now `invalid_argument` before it is looked up, and the audit writer caps the target it stores at 1,023 bytes. Before, `memory_create` or `memory_scope_create` with a very long `scope` or `parent` left an append-only row holding all of it, and a reference containing a NUL byte returned `internal`.
 - Client attribution now falls back to the HTTP `User-Agent` (labelled "HTTP user agent") when an MCP client sends no `clientInfo`, which stateless serving otherwise loses for 2025-11-25 clients.
 - Helm ingress now routes the public homepage and welcome page assets, using an exact root route to avoid exposing operational endpoints.
 - Search now preserves the Include overridden checkbox after submitting filters.
