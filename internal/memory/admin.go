@@ -50,46 +50,7 @@ func requireCascadingMaintainer(ctx context.Context, q *db.Queries, p Principal,
 // CreateScopeAs adds a child scope. Requires a cascading maintainer grant
 // covering the parent, so the creator can administer the new scope.
 func (s *Service) CreateScopeAs(ctx context.Context, p Principal, parentRef, level, slug, name string) (Scope, error) {
-	if err := validSlug(slug); err != nil {
-		return Scope{}, err
-	}
-	if err := validLevel(level); err != nil {
-		return Scope{}, err
-	}
-	if name == "" {
-		name = slug
-	}
-	if err := checkText("name", name, 1, 200); err != nil {
-		return Scope{}, err
-	}
-	id := uuid.New()
-	err := postgres.WithActorTx(ctx, s.pool, p.actor(), func(tx postgres.Tx) error {
-		parent, err := resolveScope(ctx, tx.Q, parentRef)
-		if err != nil {
-			return err
-		}
-		if err := requireCascadingMaintainer(ctx, tx.Q, p, parent.ID); err != nil {
-			return err
-		}
-		createdBy := p.ID
-		if err := tx.Q.InsertChildScope(ctx, db.InsertChildScopeParams{
-			ID: id, Level: level, Slug: slug, Name: name, CreatedBy: &createdBy, ParentID: parent.ID,
-		}); err != nil {
-			return mapDBError(err)
-		}
-		return audit(ctx, tx, parent.OrgID, p.ID, "scope.create", "scope", id.String(), &id,
-			map[string]any{"parent": parent.ID, "level": level, "slug": slug})
-	})
-	if err != nil {
-		s.auditDenial(ctx, p, "scope.create", "scope", parentRef, err)
-		return Scope{}, err
-	}
-	var out Scope
-	err = postgres.WithActorReadTx(ctx, s.pool, p.actor(), func(tx postgres.Tx) error {
-		sc, err := tx.Q.GetScopeByID(ctx, id)
-		out = toScope(sc)
-		return mapDBError(err)
-	})
+	out, _, err := s.createScope(ctx, p, parentRef, level, slug, name, false)
 	return out, err
 }
 
@@ -99,6 +60,12 @@ func (s *Service) CreateScopeAs(ctx context.Context, p Principal, parentRef, lev
 // so returning an existing scope reveals nothing. A scope that exists at
 // another level is a validation error.
 func (s *Service) EnsureScopeAs(ctx context.Context, p Principal, parentRef, level, slug, name string) (Scope, bool, error) {
+	return s.createScope(ctx, p, parentRef, level, slug, name, true)
+}
+
+// createScope is CreateScopeAs and, with reuse set, EnsureScopeAs: the two
+// differ only in what a child that already exists means.
+func (s *Service) createScope(ctx context.Context, p Principal, parentRef, level, slug, name string, reuse bool) (Scope, bool, error) {
 	if err := validSlug(slug); err != nil {
 		return Scope{}, false, err
 	}
@@ -115,8 +82,7 @@ func (s *Service) EnsureScopeAs(ctx context.Context, p Principal, parentRef, lev
 		out     Scope
 		created bool
 	)
-	id := uuid.New()
-	ensure := func() error {
+	attempt := func() error {
 		return postgres.WithActorTx(ctx, s.pool, p.actor(), func(tx postgres.Tx) error {
 			parent, err := resolveScope(ctx, tx.Q, parentRef)
 			if err != nil {
@@ -125,48 +91,59 @@ func (s *Service) EnsureScopeAs(ctx context.Context, p Principal, parentRef, lev
 			if err := requireCascadingMaintainer(ctx, tx.Q, p, parent.ID); err != nil {
 				return err
 			}
-			existing, err := tx.Q.GetScopeByPath(ctx, parent.Path+"/"+slug)
-			if err == nil {
-				if existing.Level != level {
-					return invalidf("scope %s already exists at level %s", existing.Path, existing.Level)
+			if reuse {
+				existing, err := tx.Q.GetScopeByPath(ctx, parent.Path+"/"+slug)
+				if err == nil {
+					if existing.Level != level {
+						return invalidf("scope %s already exists at level %s", existing.Path, existing.Level)
+					}
+					out, created = toScope(existing), false
+					return nil
 				}
-				out, created = toScope(existing), false
-				return nil
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
+			id := uuid.New()
 			createdBy := p.ID
 			if err := tx.Q.InsertChildScope(ctx, db.InsertChildScopeParams{
 				ID: id, Level: level, Slug: slug, Name: name, CreatedBy: &createdBy, ParentID: parent.ID,
 			}); err != nil {
 				return err
 			}
-			created = true
-			return audit(ctx, tx, parent.OrgID, p.ID, "scope.create", "scope", id.String(), &id,
-				map[string]any{"parent": parent.ID, "level": level, "slug": slug})
+			if err := audit(ctx, tx, parent.OrgID, p.ID, "scope.create", "scope", id.String(), &id,
+				map[string]any{"parent": parent.ID, "level": level, "slug": slug}); err != nil {
+				return err
+			}
+			sc, err := tx.Q.GetScopeByID(ctx, id)
+			if err != nil {
+				return err
+			}
+			out, created = toScope(sc), true
+			return nil
 		})
 	}
-	err := ensure()
+	err := attempt()
 	// A concurrent call created the same scope first: its transaction has
 	// committed, so a second attempt finds the scope.
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		err = ensure()
+	if reuse && isScopeConflict(err) {
+		err = attempt()
 	}
 	if err = mapDBError(err); err != nil {
 		s.auditDenial(ctx, p, "scope.create", "scope", parentRef, err)
 		return Scope{}, false, err
 	}
-	if !created {
-		return out, false, nil
+	return out, created, nil
+}
+
+// isScopeConflict reports a unique violation on a scope's path or on its
+// slug under its parent.
+func isScopeConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return false
 	}
-	err = postgres.WithActorReadTx(ctx, s.pool, p.actor(), func(tx postgres.Tx) error {
-		sc, err := tx.Q.GetScopeByID(ctx, id)
-		out = toScope(sc)
-		return mapDBError(err)
-	})
-	return out, true, err
+	return pgErr.ConstraintName == "scopes_path_key" || pgErr.ConstraintName == "scopes_parent_slug_idx"
 }
 
 // GrantMember grants or changes a role on a scope. Requires maintainer on
