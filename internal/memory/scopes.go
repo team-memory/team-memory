@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -57,10 +58,28 @@ func mapDBError(err error) error {
 	return err
 }
 
+// maxScopeRefLen is the longest path a scope can have: 16 levels of
+// 63-character slugs. A longer reference names nothing, and it is refused
+// before it reaches a query or an audit row.
+const maxScopeRefLen = 16*63 + 15
+
+// scopePathRe is what a path can be: slugs joined by '/'. Anything else
+// names no scope either.
+var scopePathRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}(/[a-z0-9][a-z0-9-]{0,62})*$`)
+
+// cleanScopeRef drops the padding a reference may carry: surrounding white
+// space and slashes.
+func cleanScopeRef(ref string) string {
+	return strings.Trim(strings.TrimSpace(ref), "/")
+}
+
 func resolveScope(ctx context.Context, q *db.Queries, ref string) (db.Scope, error) {
-	ref = strings.Trim(strings.TrimSpace(ref), "/")
+	ref = cleanScopeRef(ref)
 	if ref == "" {
 		return db.Scope{}, invalidf("scope is required")
+	}
+	if len(ref) > maxScopeRefLen {
+		return db.Scope{}, invalidf("scope is longer than %d characters", maxScopeRefLen)
 	}
 	var (
 		s   db.Scope
@@ -68,8 +87,10 @@ func resolveScope(ctx context.Context, q *db.Queries, ref string) (db.Scope, err
 	)
 	if id, perr := uuid.Parse(ref); perr == nil {
 		s, err = q.GetScopeByID(ctx, id)
-	} else {
+	} else if scopePathRe.MatchString(ref) {
 		s, err = q.GetScopeByPath(ctx, ref)
+	} else {
+		return db.Scope{}, invalidf("scope must be a scope id or a path of slugs separated by '/'")
 	}
 	if err != nil {
 		return db.Scope{}, mapDBError(err)
