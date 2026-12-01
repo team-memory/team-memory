@@ -14,6 +14,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 - Branded public homepage with agent setup instructions for Codex and Claude Code, deployment-aware authentication guidance, and portal links.
 
 ### Changed
+- Go toolchain and build image bumped from 1.27.3 to 1.27.4.
 - Refreshed portal and OAuth consent styling with responsive layouts and shared branding.
 
 ### Fixed

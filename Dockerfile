@@ -4,11 +4,11 @@
 #
 # Base images are pinned by digest. To update, resolve the new digest and
 # replace both the tag comment and the digest (docs/operations/deploy.md):
-#   docker buildx imagetools inspect golang:1.27.3-bookworm --format '{{json .Manifest.Digest}}'
+#   docker buildx imagetools inspect golang:1.27.4-bookworm --format '{{json .Manifest.Digest}}'
 #   docker buildx imagetools inspect gcr.io/distroless/static-debian12:nonroot --format '{{json .Manifest.Digest}}'
 
-# golang:1.27.3-bookworm
-FROM --platform=$BUILDPLATFORM golang@sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5 AS build
+# golang:1.27.4-bookworm
+FROM --platform=$BUILDPLATFORM golang@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=0.0.0-dev
 WORKDIR /src
