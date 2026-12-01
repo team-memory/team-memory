@@ -292,7 +292,7 @@ func (s *Service) Create(ctx context.Context, p Principal, in CreateInput) (Memo
 		return err
 	})
 	if err != nil {
-		s.auditDenial(ctx, p, "memory.create", "scope", in.Scope, err)
+		s.auditDenial(ctx, p, "memory.create", "scope", cleanScopeRef(in.Scope), err)
 		return Memory{}, err
 	}
 	return s.getAs(ctx, p, id, scopeID)

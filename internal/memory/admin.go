@@ -130,7 +130,7 @@ func (s *Service) createScope(ctx context.Context, p Principal, parentRef, level
 		err = attempt()
 	}
 	if err = mapDBError(err); err != nil {
-		s.auditDenial(ctx, p, "scope.create", "scope", parentRef, err)
+		s.auditDenial(ctx, p, "scope.create", "scope", cleanScopeRef(parentRef), err)
 		return Scope{}, false, err
 	}
 	return out, created, nil

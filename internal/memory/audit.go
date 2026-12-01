@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/team-memory/team-memory/internal/postgres"
 	"github.com/team-memory/team-memory/internal/postgres/db"
 )
+
+// maxAuditTargetLen bounds audit_events.target_id.
+const maxAuditTargetLen = maxScopeRefLen
 
 type requestIDKey struct{}
 
@@ -63,6 +67,10 @@ func InsertAudit(ctx context.Context, q *db.Queries, e AuditEvent) error {
 	if e.Outcome == "" {
 		e.Outcome = "success"
 	}
+	// Rows are append-only, so no caller sizes one.
+	if len(e.TargetID) > maxAuditTargetLen {
+		e.TargetID = strings.ToValidUTF8(e.TargetID[:maxAuditTargetLen], "")
+	}
 	if err := q.InsertAuditEvent(ctx, db.InsertAuditEventParams{
 		OrgID: e.OrgID, ActorID: e.ActorID, Action: e.Action, TargetType: e.TargetType,
 		TargetID: e.TargetID, ScopeID: e.ScopeID, Outcome: e.Outcome, Details: b, RequestID: requestIDPtr(ctx),
@@ -92,7 +100,7 @@ func isDenial(err error) bool {
 // auditDenial records a refused action in its own transaction, because the
 // action's transaction rolls back. It never fails the request: an audit
 // write failure is logged. The row carries the target as the caller named
-// it and no scope, so maintainers' audit reads do not reveal probes of
+// it (a scope reference without its padding) and no scope, so maintainers' audit reads do not reveal probes of
 // hidden targets; operators see every row.
 func (s *Service) auditDenial(ctx context.Context, p Principal, action, targetType, targetID string, cause error) {
 	if !isDenial(cause) {
