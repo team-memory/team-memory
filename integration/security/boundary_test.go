@@ -153,6 +153,36 @@ func TestRequestLimits(t *testing.T) {
 	}
 }
 
+// TestBatchesAreRefused: a JSON-RPC batch would run every message in it for
+// one unit of the request limit, so the endpoint refuses array bodies and
+// nothing in one runs.
+func TestBatchesAreRefused(t *testing.T) {
+	w := newWorld(t)
+	srv := httptest.NewServer(server.New(server.Options{Pool: w.db.App, Search: w.srch, RatePerSecond: 1, RateBurst: 3}))
+	defer srv.Close()
+	tok := "Bearer " + w.token(w.paymentsWriter)
+	msgs := make([]string, 50)
+	for i := range msgs {
+		msgs[i] = `{"jsonrpc":"2.0","id":` + strconv.Itoa(i+1) + `,"method":"tools/call","params":{"name":"memory_create",` +
+			`"arguments":{"scope":"acme/platform/payments","kind":"fact","title":"batched ` + strconv.Itoa(i) + `","content":"c"}}}`
+	}
+	for _, body := range []string{"[" + strings.Join(msgs, ",") + "]", " \n\t[" + msgs[0] + "]", "[]"} {
+		if code, _ := post(t, srv.URL, tok, body); code != http.StatusBadRequest {
+			t.Errorf("batch %.20q: status %d, want 400", body, code)
+		}
+	}
+	if n := w.count(w.owner, "SELECT count(*) FROM memory_revisions WHERE title LIKE 'batched %'"); n != 0 {
+		t.Fatalf("%d batched calls ran", n)
+	}
+	// A refused batch still spends the request budget.
+	if code, _ := post(t, srv.URL, tok, "["+msgs[0]+"]"); code != http.StatusTooManyRequests {
+		t.Fatalf("fourth batch: status %d, want 429", code)
+	}
+	if code, _ := post(t, srv.URL, "Bearer "+w.token(w.billingWriter), listTools); code != http.StatusOK {
+		t.Fatalf("a single request from another principal: %d", code)
+	}
+}
+
 // TestScopeCreationIsRateLimited: a principal that may create scopes is
 // stopped after a burst, without affecting another principal. Scopes cannot
 // be deleted, so this bounds what a runaway agent leaves behind.

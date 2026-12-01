@@ -3,9 +3,11 @@
 package mcp
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -137,7 +139,7 @@ func Handler(svc *memory.Service, srch *search.Service, authn auth.Authenticator
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = DefaultMaxBodyBytes
 	}
-	limited := rateLimit(opts.Limiter, h)
+	limited := rateLimit(opts.Limiter, refuseBatches(h))
 	authed := sdkauth.RequireBearerToken(verifier, bearer)(limited)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength > opts.MaxBodyBytes {
@@ -165,6 +167,35 @@ func rateLimit(l *ratelimit.Limiter, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// refuseBatches answers 400 to a JSON-RPC batch. The SDK still accepts one
+// from a client that negotiates a protocol version older than 2025-06-18,
+// and would run every message in it for one unit of the request limit.
+func refuseBatches(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.Body != nil {
+			br := bufio.NewReader(r.Body)
+			for {
+				b, err := br.Peek(1)
+				if err != nil || !isJSONSpace(b[0]) {
+					if err == nil && b[0] == '[' {
+						http.Error(w, "JSON-RPC batches are not supported", http.StatusBadRequest)
+						return
+					}
+					break
+				}
+				_, _ = br.Discard(1)
+			}
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{br, r.Body}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isJSONSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
 func credentialKind(token string) string {
 	if strings.HasPrefix(token, auth.TokenPrefix) {
