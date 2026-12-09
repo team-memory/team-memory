@@ -15,6 +15,7 @@ All notable changes are recorded here. The format follows [Keep a Changelog](htt
 
 ### Changed
 - Go toolchain and build image bumped from 1.27.3 to 1.27.4.
+- Dependencies updated for security advisories: `go-jose/v4` 4.1.4 → 4.1.6 (GHSA-mgcc-cww5-fp2q JWK RSA DoS, GHSA-vvm8-gf78-28g4 and GHSA-4w3g-jfj2-cw2q panics), `go-chi/chi/v5` 5.3.2 → 5.4.0 (GHSA-j6qf-3m9c-vwj3; indirect through `zitadel/oidc`, and Team Memory does not call `ClientIPFromXFF`), and the e2e `@playwright/test` 1.55.0 → 1.55.1 (GHSA-7mvr-c777-76hp, unverified browser downloads; development only).
 - Refreshed portal and OAuth consent styling with responsive layouts and shared branding.
 
 ### Fixed
